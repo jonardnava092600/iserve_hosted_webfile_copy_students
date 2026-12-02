@@ -17,6 +17,15 @@ Route::prefix('mobile/cvu')->name('mobile.cvu.')->group(function () {
     Route::post('/logout', [AuthController::class, 'logout'])->middleware('auth')->name('logout');
     Route::middleware(['auth', 'verified', \App\Http\Middleware\EnsureMobileCvuStudent::class, 'throttle:60,1'])->group(function () {
         Route::get('/records', [MobileCvuController::class, 'records'])->name('records');
+        Route::get('/profile', [MobileCvuController::class, 'profile'])->name('profile');
+        Route::get('/events', [MobileCvuController::class, 'events'])->name('events');
+        Route::get('/organizations', [MobileCvuController::class, 'organizations'])->name('organizations');
+        Route::get('/leaderboard', [MobileCvuController::class, 'leaderboard'])->name('leaderboard');
+        Route::get('/posts', [MobileCvuController::class, 'posts'])->name('posts');
+        Route::get('/members', [MobileCvuController::class, 'members'])->name('members');
+        Route::get('/proposals', [MobileCvuController::class, 'proposals'])->name('proposals');
+        Route::get('/announcements', [MobileCvuController::class, 'announcements'])->name('announcements');
+        Route::get('/achievements', [MobileCvuController::class, 'achievements'])->name('achievements');
         Route::post('/confirm', [CvuFlowController::class, 'confirmStudent'])->middleware('throttle:5,1')->name('confirm');
         Route::post('/clock', [PortalController::class, 'clock'])->name('clock');
         Route::post('/journal', [PortalController::class, 'journal'])->name('journal');
