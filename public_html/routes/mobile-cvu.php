@@ -28,9 +28,17 @@ Route::post('/profile/avatar', [MobileCvuController::class, 'updateAvatar'])->na
 Route::post('/posts', [MobileCvuController::class, 'createPost'])->name('createPost');
         Route::get('/members', [MobileCvuController::class, 'members'])->name('members');
         Route::get('/proposals', [MobileCvuController::class, 'proposals'])->name('proposals');
+        Route::post('/proposals', [MobileCvuController::class, 'submitProposal'])->name('proposals.submit');
+        Route::get('/proposals/{proposal}', [MobileCvuController::class, 'proposal'])->name('proposals.show');
+        Route::post('/proposals/{proposal}/revise', [MobileCvuController::class, 'reviseProposal'])->name('proposals.revise');
         Route::get('/announcements', [MobileCvuController::class, 'announcements'])->name('announcements');
         Route::get('/achievements', [MobileCvuController::class, 'achievements'])->name('achievements');
         Route::get('/tuition', [MobileCvuController::class, 'tuition'])->name('tuition');
+        Route::get('/scholar', [MobileCvuController::class, 'scholar'])->name('scholar');
+        Route::post('/scholar', [MobileCvuController::class, 'submitScholar'])->name('scholar.submit');
+        Route::get('/manual', [MobileCvuController::class, 'manual'])->name('manual');
+        Route::get('/manual/download', [MobileCvuController::class, 'manualDownload'])->name('manual.download');
+        Route::post('/organization', [PortalController::class, 'updateOrganizationApi'])->name('organization.update');
         Route::post('/confirm', [CvuFlowController::class, 'confirmStudent'])->middleware('throttle:5,1')->name('confirm');
         Route::post('/clock', [PortalController::class, 'clock'])->name('clock');
         Route::post('/journal', [PortalController::class, 'journal'])->name('journal');

@@ -10,10 +10,12 @@ use App\Models\Organization;
 use App\Models\Point;
 use App\Models\Post;
 use App\Models\ProposalDraft;
+use App\Models\ServiceRequest;
 use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\{DB, Storage};
+use Illuminate\Support\Str;
 
 class MobileCvuController extends Controller
 {
@@ -152,10 +154,12 @@ class MobileCvuController extends Controller
 
     public function leaderboard(Request $request): JsonResponse
     {
+        $year = $request->input('academic_year');
         $leaders = User::where('account_type', 'student')
             ->select('users.*')
             ->selectSub(Point::selectRaw('COALESCE(SUM(amount),0)')
-                ->whereColumn('points.user_id', 'users.id'), 'xp')
+                ->whereColumn('points.user_id', 'users.id')
+                ->when($year, fn ($q) => $q->where('academic_year', $year)), 'xp')
             ->orderByDesc('xp')
             ->limit(50)
             ->get()
@@ -163,11 +167,12 @@ class MobileCvuController extends Controller
                 'rank' => $i + 1,
                 'name' => $u->name,
                 'xp' => (int) ($u->xp ?? 0),
+                'academic_year' => $year,
                 'organization' => $u->organization?->name,
                 'year_level' => $u->year_level,
             ]);
 
-        return response()->json(['leaders' => $leaders->values()])
+        return response()->json(['leaders' => $leaders->values(), 'academic_year' => $year])
             ->header('Cache-Control', 'private, no-store');
     }
 
@@ -237,7 +242,7 @@ class MobileCvuController extends Controller
             'id' => $post->id,
             'author' => $post->user->name,
             'text' => $post->body ?? $post->content ?? '',
-            'image' => $post->image,
+            'image' => $post->image ? asset('storage/' . $post->image) : null,
             'kudos' => 0,
             'commentCount' => $post->comments->count(),
             'organization' => true,
@@ -258,17 +263,22 @@ class MobileCvuController extends Controller
 
         $validated = $request->validate([
             'body' => 'required|string|max:2000',
+            'image' => 'nullable|file|mimes:jpeg,jpg,png,webp|max:5120',
         ]);
 
-        $post = $organization->posts()->create([
-            'user_id' => $user->id,
-            'body' => $validated['body'],
-        ]);
+        $data=['user_id'=>$user->id,'body'=>$validated['body']];
+        if($request->hasFile('image')){
+         $path=$request->file('image')->store('posts','public');
+         $this->requireCondition($path,422,'The image could not be saved. Please upload it again.');
+         $data['image']=$path;
+        }
+        $post = $organization->posts()->create($data);
 
         return response()->json([
             'id' => $post->id,
             'author' => $user->name,
             'text' => $post->body,
+            'image' => $post->image ? asset('storage/' . $post->image) : null,
             'kudos' => 0,
             'commentCount' => 0,
             'organization' => true,
@@ -335,6 +345,107 @@ class MobileCvuController extends Controller
             ->header('Cache-Control', 'private, no-store');
     }
 
+    public function submitProposal(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless($user->account_type === 'student' && !$user->isStaff(), 403);
+        $validated = $request->validate([
+            'title' => 'required|string|max:150',
+            'description' => 'required|string|min:10|max:5000',
+            'venue' => 'required|string|max:120',
+            'starts_at' => 'required|date|after_or_equal:now',
+            'ends_at' => 'required|date|after:starts_at',
+            'capacity' => 'nullable|integer|min:1|max:1000',
+            'points' => 'nullable|integer|min:0|max:1000',
+            'documents.*' => 'nullable|file|mimes:pdf,jpg,jpeg,png|max:10240',
+        ]);
+        $paths = [];
+        foreach ($request->file('documents', []) as $key => $file) {
+            $path = $file->store('requests');
+            if (!$path) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['documents.'.$key => 'The file could not be saved. Please upload it again.']);
+            }
+            $paths[$key] = ['path' => $path, 'name' => $file->getClientOriginalName()];
+        }
+        $proposal = DB::transaction(function () use ($user, $validated, $paths) {
+            DB::table('users')->where('id', $user->id)->update(['updated_at' => now()]);
+            $this->rejectIf(ServiceRequest::where('user_id', $user->id)->where('kind', 'activity')
+                ->whereIn('status', ['pending', 'in_review', 'needs_revision', 'unit_approved', 'awaiting_admin'])->exists(),
+                422, 'You already have an open activity proposal.');
+            $details = [
+                'title' => $validated['title'], 'description' => $validated['description'],
+                'venue' => $validated['venue'], 'starts_at' => $validated['starts_at'],
+                'ends_at' => $validated['ends_at'],
+            ];
+            if (filled($validated['capacity'])) $details['capacity'] = (int) $validated['capacity'];
+            if (filled($validated['points'])) $details['points'] = (int) $validated['points'];
+            $details['organization_id'] = $user->organization_id;
+            return ServiceRequest::create([
+                'user_id' => $user->id,
+                'ticket' => 'ACT-' . now()->format('ymd') . '-' . strtoupper(Str::random(6)),
+                'kind' => 'activity', 'details' => $details, 'files' => $paths,
+            ]);
+        });
+        \App\Support\StaffAlerts::role('slu_head', 'New activity proposal: ' . $proposal->ticket, '/workspace/proposals?review=' . $proposal->id, 'submissions');
+        return response()->json([
+            'id' => $proposal->id, 'ticket' => $proposal->ticket, 'status' => $proposal->status,
+            'created_at' => $proposal->created_at?->toIso8601String(),
+        ])->header('Cache-Control', 'private, no-store');
+    }
+
+    public function proposal(Request $request, ServiceRequest $proposal): JsonResponse
+    {
+        abort_unless($proposal->user_id === $request->user()->id, 403);
+        abort_unless($proposal->kind === 'activity', 404);
+        $missing = [];
+        foreach (config('portal.documents.activity', []) as $key => $label) {
+            if (empty($proposal->files[$key] ?? null) && !in_array('activity.'.$key, config('portal.optional_documents', []))) {
+                $missing[] = $key;
+            }
+        }
+        return response()->json([
+            'id' => $proposal->id, 'ticket' => $proposal->ticket, 'status' => $proposal->status,
+            'reviewer_remarks' => $proposal->review_note,
+            'details' => $proposal->details, 'files' => $proposal->files,
+            'missing_requirements' => $missing,
+            'submitted_at' => $proposal->created_at?->toIso8601String(),
+            'updated_at' => $proposal->updated_at?->toIso8601String(),
+        ])->header('Cache-Control', 'private, no-store');
+    }
+
+    public function reviseProposal(Request $request, ServiceRequest $proposal): JsonResponse
+    {
+        $this->requireCondition($proposal->user_id === $request->user()->id && $proposal->status === 'needs_revision', 403);
+        $validated = $request->validate([
+            'revision' => 'required|string|min:10|max:5000',
+            'documents.*' => 'nullable|file|mimes:pdf,jpg,jpeg,png|max:10240',
+        ]);
+        $files = $proposal->files ?? [];
+        $newPaths = [];
+        try {
+            foreach ($request->file('documents', []) as $key => $file) {
+                $path = $file->store('requests');
+                if (!$path) {
+                    throw \Illuminate\Validation\ValidationException::withMessages(['documents.'.$key => 'The file could not be saved. Please upload it again.']);
+                }
+                $files[$key] = ['path' => $path, 'name' => $file->getClientOriginalName()];
+                $newPaths[] = $path;
+            }
+            DB::transaction(function () use ($proposal, $request, $files, $validated) {
+                $q = ServiceRequest::lockForUpdate()->findOrFail($proposal->id);
+                $this->requireCondition($q->status === 'needs_revision', 422);
+                $details = [...$q->details, 'revision' => $request->revision];
+                $q->update(['details' => $details, 'files' => $files, 'status' => 'pending']);
+                DB::table('audit_logs')->insert(['user_id' => $request->user()->id, 'action' => 'request.resubmitted', 'subject' => $q->ticket, 'created_at' => now()]);
+                \App\Support\StaffAlerts::role('slu_head', 'Revised proposal: ' . $q->ticket, '/workspace/proposals?review=' . $q->id, 'resubmitted');
+            });
+        } catch (\Throwable $error) {
+            foreach ($newPaths as $p) Storage::delete($p);
+            throw $error;
+        }
+        return response()->json(['message' => 'Revision sent for review.'])->header('Cache-Control', 'private, no-store');
+    }
+
     public function achievements(Request $request): JsonResponse
     {
         $user = $request->user();
@@ -392,4 +503,96 @@ class MobileCvuController extends Controller
             'semester' => $semester,
         ])->header('Cache-Control', 'private, no-store');
     }
+
+    public function scholar(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless($user->account_type === 'student' && !$user->isStaff(), 403);
+        $application = $user->requests()->where('kind', 'scholarship')->latest('id')->first();
+        if (!$application) {
+            return response()->json(['application' => null])->header('Cache-Control', 'private, no-store');
+        }
+        return response()->json([
+            'application' => [
+                'id' => $application->id, 'ticket' => $application->ticket, 'status' => $application->status,
+                'reviewer_remarks' => $application->review_note,
+                'details' => $application->details, 'files' => $application->files,
+                'submitted_at' => $application->created_at?->toIso8601String(),
+                'updated_at' => $application->updated_at?->toIso8601String(),
+            ],
+        ])->header('Cache-Control', 'private, no-store');
+    }
+
+    public function submitScholar(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless($user->account_type === 'student' && !$user->isStaff(), 403);
+        $this->rejectIf($user->requests()->where('kind', 'scholarship')
+            ->whereIn('status', ['pending', 'in_review', 'needs_revision', 'unit_approved', 'awaiting_admin'])->exists(),
+            422, 'You already have an open scholarship application.');
+        $term = DB::table('settings')->whereIn('key', ['academic_year', 'semester'])->pluck('value', 'key');
+        $validated = $request->validate([
+            'full_name' => 'nullable|string|max:120',
+            'student_id' => 'nullable|string|max:40',
+            'course' => 'nullable|string|max:100',
+            'year_level' => 'nullable|string|max:30',
+            'academic_year' => 'nullable|string|max:30',
+            'semester' => 'nullable|in:1st Semester,2nd Semester,Summer',
+            'files' => 'required|array|min:1|max:10',
+            'files.*' => 'required|file|mimes:pdf,jpg,jpeg,png|max:5120',
+        ]);
+        $files = [];
+        foreach ($request->file('files') as $index => $file) {
+            $path = $file->store('requests');
+            if (!$path) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['files.*' => 'One or more files could not be saved. Please upload them again.']);
+            }
+            $files['file_'.$index] = ['path' => $path, 'name' => $file->getClientOriginalName(), 'size' => $file->getSize()];
+        }
+        $details = [
+            'full_name' => filled($validated['full_name']) ? $validated['full_name'] : $user->name,
+            'student_id' => filled($validated['student_id']) ? $validated['student_id'] : $user->student_id,
+            'course' => filled($validated['course']) ? $validated['course'] : $user->course,
+            'year_level' => filled($validated['year_level']) ? $validated['year_level'] : $user->year_level,
+            'academic_year' => $validated['academic_year'] ?? $term['academic_year'] ?? null,
+            'semester' => $validated['semester'] ?? $term['semester'] ?? null,
+            'reason' => 'Scholarship application submitted via mobile.',
+        ];
+        $application = DB::transaction(function () use ($user, $details, $files) {
+            return ServiceRequest::create([
+                'user_id' => $user->id,
+                'ticket' => 'SFU-' . now()->format('ymd') . '-' . strtoupper(Str::random(6)),
+                'kind' => 'scholarship', 'details' => $details, 'files' => $files,
+            ]);
+        });
+        \App\Support\StaffAlerts::role('sfu_head', 'New scholarship application: ' . $application->ticket, '/workspace/applications?review=' . $application->id, 'submissions');
+        return response()->json([
+            'id' => $application->id, 'ticket' => $application->ticket, 'status' => $application->status,
+            'created_at' => $application->created_at?->toIso8601String(),
+        ])->header('Cache-Control', 'private, no-store');
+    }
+
+    public function manual(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless($user->account_type === 'student' && !$user->isStaff(), 403);
+        return response()->json(['available' => Storage::disk('local')->exists('manuals/student_manual.pdf')])
+            ->header('Cache-Control', 'private, no-store');
+    }
+
+    /* public function manualDownload(Request $request)
+    {
+        $user = $request->user();
+        abort_unless($user->account_type === 'student' && !$user->isStaff(), 403);
+        $path = 'manuals/student_manual.pdf';
+        if (!Storage::disk('local')->exists($path)) {
+            abort(404, 'The official student manual is not published yet.');
+        }
+        DB::table('audit_logs')->insert([
+            'user_id' => $user->id, 'action' => 'manual.download', 'subject' => 'student_manual',
+            'created_at' => now(),
+        ]);
+
+        return Storage::disk('local')->download($path, 'UCU-Student-Manual.pdf');
+    } */
 }

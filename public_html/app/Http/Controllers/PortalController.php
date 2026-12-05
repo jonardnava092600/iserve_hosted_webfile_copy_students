@@ -57,11 +57,13 @@ class PortalController extends Controller {
   $minutes=(int)($assignment?->verified_minutes??0);
   if($page==='community-service')$assignment?->load('feedbackEntries.author');
   $requests=$u->requests()->latest()->get();
-  $leaders=User::where('account_type','student')->select('users.*')->selectSub(Point::selectRaw('COALESCE(SUM(amount),0)')->whereColumn('points.user_id','users.id'),'xp')->orderByDesc('xp')->limit(50)->get();
+  $leaders=User::where('account_type','student')->select('users.*')->selectSub(
+   Point::selectRaw('COALESCE(SUM(amount),0)')->whereColumn('points.user_id','users.id')->when($r->input('academic_year'),fn($q)=>$q->where('academic_year',$r->input('academic_year'))),'xp'
+  )->orderByDesc('xp')->limit(50)->get();
   $organizationLeaders=collect();
   if($portal==='leadership'&&in_array($page,['dashboard','leaderboards'],true)){
    $organizationLeaders=Organization::visibleInStudentPortal()->select('organizations.*')->selectSub(
-    Point::join('users','users.id','=','points.user_id')->whereColumn('users.organization_id','organizations.id')
+    Point::join('users','users.id','=','points.user_id')->whereColumn('users.organization_id','organizations.id')->when($r->input('academic_year'),fn($q)=>$q->where('points.academic_year',$r->input('academic_year')))
      ->selectRaw('COALESCE(SUM(points.amount),0)'),'xp'
    )->orderByDesc('xp')->orderBy('name')->orderBy('id')->get();
   }
@@ -76,8 +78,14 @@ class PortalController extends Controller {
   return view('portal.page',compact('portal','page','u','assignments','assignment','openServiceSession','minutes','events','archivedEvents','attendances','eventPoints','requests','leaders','organizationLeaders','xp','organization','posts','scholarship','scholarEnrollment','fees','rate','total','discount','activityReminders'));
  }
  public function post(Request $r){
-  $r->validate(['body'=>'required|string|min:3|max:3000']);$this->requireCondition($r->user()->organization_id,403);
-  Post::create(['organization_id'=>$r->user()->organization_id,'user_id'=>$r->user()->id,'body'=>$r->body]);return back()->with('success','Post published.');
+  $v=$r->validate(['body'=>'required|string|min:3|max:3000','image'=>'nullable|file|mimes:jpeg,jpg,png,webp|max:5120']);$this->requireCondition($r->user()->organization_id,403);
+  $data=['organization_id'=>$r->user()->organization_id,'user_id'=>$r->user()->id,'body'=>$r->body];
+  if($r->hasFile('image')){
+   $path=$r->file('image')->store('posts','public');
+   $this->requireCondition($path,422,'The image could not be saved. Please upload it again.');
+   $data['image']=$path;
+  }
+  Post::create($data);return back()->with('success','Post published.');
  }
  public function manageOrganization(Request $r){
   $user=$r->user();
@@ -86,6 +94,46 @@ class PortalController extends Controller {
   return view('portal.organization-manage',[
    'portal'=>'leadership','page'=>'manage-organization','organization'=>$organization,'u'=>$user,
   ]);
+ }
+ public function updateOrganization(Request $r){
+  $user=$r->user();
+  $this->requireCondition($user->canManageOrganization(),403);
+  $organization=$user->organization()->firstOrFail();
+  $v=$r->validate(['image'=>'nullable|file|mimes:jpeg,jpg,png,webp|max:5120','banner'=>'nullable|file|mimes:jpeg,jpg,png,webp|max:5120','description'=>'nullable|string|max:3000','biography'=>'nullable|string|max:6000']);
+  $data=[];
+  if($r->hasFile('image')){
+   $path=$r->file('image')->store('organizations','public');
+   $this->requireCondition($path,422,'The profile image could not be saved. Please upload it again.');
+   $data['image']=$path;
+  }
+  if($r->hasFile('banner')){
+   $path=$r->file('banner')->store('organizations/banners','public');
+   $this->requireCondition($path,422,'The banner could not be saved. Please upload it again.');
+   $data['banner']=$path;
+  }
+  if(array_key_exists('description',$v))$data['description']=$v['description'];
+  if(array_key_exists('biography',$v))$data['biography']=$v['biography'];
+  $organization->update($data);return back()->with('success','Organization details saved.');
+ }
+ public function updateOrganizationApi(Request $r){
+  $user=$r->user();
+  $this->requireCondition($user->canManageOrganization(),403);
+  $organization=$user->organization()->firstOrFail();
+  $v=$r->validate(['image'=>'nullable|file|mimes:jpeg,jpg,png,webp|max:5120','banner'=>'nullable|file|mimes:jpeg,jpg,png,webp|max:5120','description'=>'nullable|string|max:3000','biography'=>'nullable|string|max:6000']);
+  $data=[];
+  if($r->hasFile('image')){
+   $path=$r->file('image')->store('organizations','public');
+   $this->requireCondition($path,422,'The profile image could not be saved. Please upload it again.');
+   $data['image']=$path;
+  }
+  if($r->hasFile('banner')){
+   $path=$r->file('banner')->store('organizations/banners','public');
+   $this->requireCondition($path,422,'The banner could not be saved. Please upload it again.');
+   $data['banner']=$path;
+  }
+  if(array_key_exists('description',$v))$data['description']=$v['description'];
+  if(array_key_exists('biography',$v))$data['biography']=$v['biography'];
+  $organization->update($data);return response()->json(['organization'=>['id'=>$organization->id,'name'=>$organization->name,'image'=>$organization->image?asset('storage/'.$organization->image):null,'banner'=>$organization->banner?asset('storage/'.$organization->banner):null,'description'=>$organization->description,'biography'=>$organization->biography]])->header('Cache-Control','private, no-store');
  }
  public function moderators(Request $r){
   $u=$r->user();

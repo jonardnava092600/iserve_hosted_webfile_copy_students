@@ -163,6 +163,16 @@ class RequestController extends Controller {
   return back()->with('success','Revision sent for review.');
  }
  public function download(Request $r,ServiceRequest $serviceRequest,string $key){$this->access($r,$serviceRequest);$file=$serviceRequest->files[$key]??null;$this->requireCondition($file&&Storage::exists($file['path']),404);return Storage::download($file['path'],basename($file['name']));}
+ public function imagePreview(Request $r,ServiceRequest $serviceRequest,string $key){
+  $this->access($r,$serviceRequest);$file=$serviceRequest->files[$key]??null;$this->requireCondition($file&&Storage::exists($file['path']),404);
+  return Storage::response($file['path'])->headers->set('Content-Disposition','inline');
+ }
+ public function viewAttachment(Request $r,ServiceRequest $serviceRequest,string $key){
+  $this->access($r,$serviceRequest);$file=$serviceRequest->files[$key]??null;$this->requireCondition($file&&Storage::exists($file['path']),404);
+  $ext=strtolower(pathinfo($file['name']??$file['path'],PATHINFO_EXTENSION));
+  if(in_array($ext,['jpg','jpeg','png','webp','pdf'],true))return Storage::response($file['path'])->headers->set('Content-Disposition','inline');
+  return Storage::download($file['path'],basename($file['name']));
+ }
  private function access(Request $r,ServiceRequest $q){$this->requireCondition($q->user_id===$r->user()->id||($r->user()->isStaff()&&(in_array($r->user()->role,['admin','assistant'])||$q->office()===$r->user()->role)),403);}
 }
 

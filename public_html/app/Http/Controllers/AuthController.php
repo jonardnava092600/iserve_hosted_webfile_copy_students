@@ -39,8 +39,21 @@ class AuthController extends Controller {
  }
  public function register(Request $r){
   $r->merge(['email'=>strtolower(trim((string)$r->email))]);
-  $v=$r->validate(['email'=>'required|email|max:255|unique:users','username'=>'required|alpha_dash|min:3|max:50|unique:users','password'=>'required|confirmed|min:10']);
-  $u=User::create([...$v,'name'=>$v['username'],'role'=>'student','account_type'=>'student']);
+  $v=$r->validate([
+   'name'=>'nullable|string|max:120',
+   'last_name'=>'nullable|string|max:60',
+   'first_name'=>'nullable|string|max:60',
+   'middle_initial'=>'nullable|string|max:10',
+   'suffix'=>'nullable|string|max:20',
+   'email'=>'required|email|max:255|unique:users',
+   'username'=>'required|alpha_dash|min:3|max:50|unique:users',
+   'password'=>'required|confirmed|min:10',
+  ]);
+  $name=filled($v['name']??null)?trim($v['name']):(filled($v['last_name']??'')||filled($v['first_name']??'')?trim($v['last_name'].' '.$v['first_name']):$v['username']);
+  $nameParts=array_filter([$name,filled($v['middle_initial']??null)?mb_strtoupper(trim($v['middle_initial'])):null,filled($v['suffix']??null)?trim($v['suffix']):null]);
+  $name=mb_strtoupper(implode(' ',$nameParts));
+  unset($v['name'],$v['last_name'],$v['first_name'],$v['middle_initial'],$v['suffix']);
+  $u=User::create([...$v,'name'=>$name,'role'=>'student','account_type'=>'student']);
   Auth::login($u);
   $r->session()->regenerate();
   try{$u->sendEmailVerificationNotification();}catch(\Throwable $e){Log::warning('Verification email send failed during registration',['user_id'=>$u->id,'exception'=>$e::class]);}

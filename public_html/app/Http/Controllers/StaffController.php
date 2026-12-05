@@ -30,7 +30,7 @@ class StaffController extends Controller {
    if($q->kind==='clearance'&&$v['status']==='unit_approved'){$this->requireCondition(($details['identity_verified']??false)||$r->boolean('identity_verified'),422,'Verify the student identity before clearing.');$this->requireCondition(($details['hymn_completed']??false)||$r->boolean('hymn_completed'),422,'Confirm the UCU Hymn requirement before clearing.');$details['identity_verified']=true;$details['hymn_completed']=true;}
    if($v['status']==='approved'){
     if($q->kind==='leadership')$q->user->update(['organization_id'=>$details['organization_id'],'position'=>$details['position']]);
-    if($q->kind==='achievement')Point::firstOrCreate(['source'=>'achievement:'.$q->id],['user_id'=>$q->user_id,'amount'=>$details['awarded_points']??(json_decode(DB::table('settings')->where('key','staff.points-rules')->value('value')??'[]',true)['achievement']??100),'reason'=>$details['title']]);
+    if($q->kind==='achievement'){ $ay=DB::table('settings')->where('key','academic_year')->value('value'); Point::firstOrCreate(['source'=>'achievement:'.$q->id],['user_id'=>$q->user_id,'amount'=>$details['awarded_points']??(json_decode(DB::table('settings')->where('key','staff.points-rules')->value('value')??'[]',true)['achievement']??100),'reason'=>$details['title'],'academic_year'=>$ay]); }
     if($q->kind==='activity')Event::create(['title'=>$details['title'],'description'=>$details['description'],'venue'=>$details['venue'],'starts_at'=>$details['starts_at'],'ends_at'=>$details['ends_at'],'capacity'=>$details['capacity'],'points'=>$details['points']]);
     if($q->kind==='seminar'){
      $e=Event::lockForUpdate()->findOrFail($details['event_id']);$this->requireCondition($e->status==='published'&&$e->starts_at->isFuture(),422,'Seminar registration is closed.');
@@ -61,6 +61,7 @@ class StaffController extends Controller {
   $this->office($r,'cvu_head');$v=$r->validate(['user_id'=>'required|exists:users,id','offense'=>'required|string|max:200','severity'=>'required|in:Minor,Major','department'=>'required|string|max:120','supervisor'=>'required|string|max:120','required_hours'=>'required|integer|between:1,500','note'=>'nullable|string|max:3000']);
   DB::transaction(function()use($r,$v){
    $user=User::lockForUpdate()->findOrFail($v['user_id']);$this->requireCondition($user->account_type==='student',422);
+   $this->requireCondition(!$user->assignments()->where('status','active')->exists(),422,'This student already has an active community service obligation. Complete the current violation before assigning another.');
    unset($v['required_hours']);$a=Assignment::create([...$v,'record_number'=>'CV-'.now()->format('Y').'-'.strtoupper(Str::random(6)),'required_minutes'=>$r->integer('required_hours')*60]);
    $this->audit($r,'assignment.create',$a->record_number);
   });return back()->with('success','Community service record created.');
@@ -71,7 +72,7 @@ class StaffController extends Controller {
    $a=Attendance::lockForUpdate()->findOrFail($attendance->id);$this->requireCondition($a->status==='pending'&&($a->time_out||$a->event?->type==='seminar'),422);
    if($a->event_id)$this->requireCondition($a->reflection,422,'A reflection is required.');
    $a->update($r->only('status','review_note'));
-   if($a->event_id&&$r->status==='approved')Point::firstOrCreate(['source'=>'attendance:'.$a->id],['user_id'=>$a->user_id,'amount'=>$a->event->points,'reason'=>$a->event->title]);
+    if($a->event_id&&$r->status==='approved'){ $ay=DB::table('settings')->where('key','academic_year')->value('value'); Point::firstOrCreate(['source'=>'attendance:'.$a->id],['user_id'=>$a->user_id,'amount'=>$a->event->points,'reason'=>$a->event->title,'academic_year'=>$ay]); }
    $this->audit($r,'attendance.'.$r->status,(string)$a->id,$r->review_note);
    if($a->assignment_id||$a->event?->type==='leadership'){
     $path=$a->assignment_id?'/portal/values/community-service':'/portal/leadership/events#event-'.$a->event_id;

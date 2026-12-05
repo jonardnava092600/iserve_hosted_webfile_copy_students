@@ -14,8 +14,6 @@
 <div><dt>Student ID</dt><dd>{{ $u->student_id ?: 'Not provided' }}</dd></div>
 <div><dt>Course</dt><dd>{{ $u->course ?: 'Not provided' }}</dd></div>
 <div><dt>Year level</dt><dd>{{ $u->year_level ?: 'Not provided' }}</dd></div>
-<div><dt>Organization</dt><dd>{{ $u->organization?->name ?? 'No organization yet' }}</dd></div>
-<div><dt>Position</dt><dd>{{ $u->position ?: 'Not assigned' }}</dd></div>
 @elseif($u->account_type==='employee')
 <div><dt>Employee ID</dt><dd>{{ $u->employee_id ?: 'Not provided' }}</dd></div>
 <div><dt>College / Office</dt><dd>{{ $u->office ?: 'Not provided' }}</dd></div>
