@@ -43,14 +43,26 @@ class AuthController extends Controller {
   $u=User::create([...$v,'name'=>$v['username'],'role'=>'student','account_type'=>'student']);
   Auth::login($u);
   $r->session()->regenerate();
-  if($r->routeIs('mobile.cvu.*'))return response()->json(['signed_in'=>true,'email_verified'=>$u->hasVerifiedEmail()])->header('Cache-Control','private, no-store');
+  try{$u->sendEmailVerificationNotification();}catch(\Throwable $e){Log::warning('Verification email send failed during registration',['user_id'=>$u->id,'exception'=>$e::class]);}
+  if($r->routeIs('mobile.cvu.*'))return response()->json(['signed_in'=>true,'email_verified'=>false])->header('Cache-Control','private, no-store');
   return $this->sendVerificationEmail($u);
  }
  public function resendVerification(Request $r){
-  $user=$r->user();
-  if($user->hasVerifiedEmail())return redirect()->route('verification.notice');
-  return $this->sendVerificationEmail($user);
- }
+   $user=$r->user();
+   if($user->hasVerifiedEmail()){
+    if($r->routeIs('mobile.cvu.*'))return response()->json(['success'=>true,'message'=>'Already verified.'])->header('Cache-Control','private, no-store');
+    return redirect()->route('verification.notice');
+   }
+   if($r->routeIs('mobile.cvu.*')){
+    try{
+     $user->sendEmailVerificationNotification();
+     return response()->json(['success'=>true,'message'=>'Verification email sent.'])->header('Cache-Control','private, no-store');
+    }catch(\Throwable $error){
+     return response()->json(['success'=>false,'message'=>'Unable to send verification email.'])->header('Cache-Control','private, no-store');
+    }
+   }
+   return $this->sendVerificationEmail($user);
+  }
  public function verifyEmail(EmailVerificationRequest $r){
   $r->fulfill();
   if(!$r->user()->profile_complete){
@@ -90,7 +102,7 @@ class AuthController extends Controller {
  public function google(Request $r){
   $this->requireCondition(config('services.google.client_id'),503,'Google sign-in needs an administrator to configure OAuth credentials.');
   $state=Str::random(40);$r->session()->put('google_state',$state);
-  return redirect('https://accounts.google.com/o/oauth2/v2/auth?'.http_build_query(['client_id'=>config('services.google.client_id'),'redirect_uri'=>url('/auth/google/callback'),'response_type'=>'code','scope'=>'openid email profile','state'=>$state,'prompt'=>'select_account']));
+   return redirect('https://accounts.google.com/o/oauth2/v2/auth?'.http_build_query(['client_id'=>config('services.google.client_id'),'redirect_uri'=>config('app.url').'/auth/google/callback','response_type'=>'code','scope'=>'openid email profile','state'=>$state,'prompt'=>'select_account']));
  }
  public function googleCallback(Request $r){
   $this->requireCondition($r->state&&hash_equals((string)$r->session()->pull('google_state'),(string)$r->state),403);

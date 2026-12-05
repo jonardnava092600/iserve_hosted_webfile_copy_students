@@ -65,8 +65,9 @@ class CvuFlowController extends Controller {
  public function seminarMaterial(Request $request, Event $event)
  {
   $this->student($request);
-  $file=$event->metadata['material']??[];
-  $disk=Storage::disk('local');
+   $file=$event->metadata['material']??[];
+   /** @var \Illuminate\Filesystem\FilesystemAdapter $disk */
+   $disk=Storage::disk('local');
   abort_unless($event->type==='seminar'&&in_array($event->status,['published','completed'],true)
    &&isset($file['path'],$file['name'])&&$disk->exists($file['path']),404);
   return $disk->download($file['path'],$file['name'],['X-Content-Type-Options'=>'nosniff']);

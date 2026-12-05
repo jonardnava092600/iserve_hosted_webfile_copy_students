@@ -33,11 +33,13 @@ class MobileCvuController extends Controller
         $user = $request->user();
         abort_unless($user->account_type === 'student' && !$user->isStaff(), 403);
         $xp = (int) Point::where('user_id', $user->id)->sum('amount');
+        /** @var \App\Models\Organization|null $organization */
         $organization = $user->organization;
 
         return response()->json([
             'name' => $user->name,
             'email' => $user->email,
+            'phone' => $user->phone,
             'student_id' => $user->student_id,
             'username' => $user->username,
             'course' => $user->course,
@@ -49,7 +51,64 @@ class MobileCvuController extends Controller
             'profile_complete' => $user->profile_complete,
             'email_verified' => $user->hasVerifiedEmail(),
             'xp' => $xp,
-            'avatar' => $user->avatar,
+            'avatar' => $user->avatar ? asset('storage/' . $user->avatar) : null,
+            'two_factor' => (bool) $user->two_factor,
+            'updated_at' => $user->updated_at?->toIso8601String(),
+        ])->header('Cache-Control', 'private, no-store');
+    }
+
+    public function updateProfile(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless($user->account_type === 'student' && !$user->isStaff(), 403);
+
+        $validated = $request->validate([
+            'name' => 'required|string|max:120',
+            'email' => 'required|email|max:120',
+            'phone' => 'nullable|string|max:30',
+            'course' => 'nullable|string|max:100',
+            'year_level' => 'nullable|string|max:30',
+        ]);
+
+        $user->update($validated);
+        $user->profile_complete = true;
+        $user->save();
+
+        return response()->json([
+            'name' => $user->name,
+            'email' => $user->email,
+            'phone' => $user->phone,
+            'student_id' => $user->student_id,
+            'username' => $user->username,
+            'course' => $user->course,
+            'year_level' => $user->year_level,
+            'role' => $user->role,
+            'account_type' => $user->account_type,
+            'organization' => $user->organization?->name,
+            'organization_description' => $user->organization?->description,
+            'profile_complete' => $user->profile_complete,
+            'email_verified' => $user->hasVerifiedEmail(),
+            'xp' => (int) Point::where('user_id', $user->id)->sum('amount'),
+            'avatar' => $user->avatar ? asset('storage/' . $user->avatar) : null,
+            'two_factor' => (bool) $user->two_factor,
+            'updated_at' => $user->updated_at?->toIso8601String(),
+        ])->header('Cache-Control', 'private, no-store');
+    }
+
+    public function updateAvatar(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless($user->account_type === 'student' && !$user->isStaff(), 403);
+
+        $request->validate([
+            'avatar' => 'required|image|max:2048',
+        ]);
+
+        $user->avatar = $request->file('avatar')->store('avatars', 'public');
+        $user->save();
+
+        return response()->json([
+            'avatar' => $user->avatar ? asset('storage/' . $user->avatar) : null,
         ])->header('Cache-Control', 'private, no-store');
     }
 
@@ -190,6 +249,33 @@ class MobileCvuController extends Controller
             ->header('Cache-Control', 'private, no-store');
     }
 
+    public function createPost(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless($user->account_type === 'student' && !$user->isStaff(), 403);
+        $organization = $user->organization;
+        abort_unless($organization, 404);
+
+        $validated = $request->validate([
+            'body' => 'required|string|max:2000',
+        ]);
+
+        $post = $organization->posts()->create([
+            'user_id' => $user->id,
+            'body' => $validated['body'],
+        ]);
+
+        return response()->json([
+            'id' => $post->id,
+            'author' => $user->name,
+            'text' => $post->body,
+            'kudos' => 0,
+            'commentCount' => 0,
+            'organization' => true,
+            'created_at' => $post->created_at?->toIso8601String(),
+        ])->header('Cache-Control', 'private, no-store');
+    }
+
     public function members(Request $request): JsonResponse
     {
         $user = $request->user();
@@ -270,5 +356,40 @@ class MobileCvuController extends Controller
 
         return response()->json(['achievements' => $achievements->values()])
             ->header('Cache-Control', 'private, no-store');
+    }
+
+    public function tuition(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless($user->account_type === 'student' && !$user->isStaff(), 403);
+
+        $settings = DB::table('settings')->pluck('value', 'key');
+        $fees = [
+            'tuition_fee' => (int) ($settings['tuition'] ?? 2000000),
+            'laboratory_fee' => (int) ($settings['laboratory'] ?? 500000),
+            'miscellaneous_fee' => (int) ($settings['miscellaneous'] ?? 350000),
+        ];
+        $scholarship = $user->requests()
+            ->where('kind', 'scholarship')
+            ->whereIn('status', ['unit_approved', 'awaiting_admin', 'approved'])
+            ->latest('id')
+            ->first();
+        $rate = (int) ($scholarship?->details['discount_rate'] ?? 0);
+        $total = array_sum($fees);
+        $discount = array_sum(array_map(fn ($cents) => (int) round($cents * $rate / 100), $fees));
+        $academicYear = $settings['academic_year'] ?? '2026-2027';
+        $semester = $settings['semester'] ?? '1st Semester';
+
+        return response()->json([
+            'tuition_fee' => $fees['tuition_fee'],
+            'laboratory_fee' => $fees['laboratory_fee'],
+            'miscellaneous_fee' => $fees['miscellaneous_fee'],
+            'discount_rate' => $rate,
+            'total' => $total,
+            'discount' => $discount,
+            'remaining' => $total - $discount,
+            'academic_year' => $academicYear,
+            'semester' => $semester,
+        ])->header('Cache-Control', 'private, no-store');
     }
 }
